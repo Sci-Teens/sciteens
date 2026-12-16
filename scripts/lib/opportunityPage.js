@@ -27,8 +27,21 @@ const BROWSER_LAUNCH_OPTIONS = {
 function extractPageContent(html, baseUrl) {
   const $ = cheerio.load(html)
   const title = $('title').first().text().trim()
-  const ogImage =
-    $('meta[property="og:image"]').attr('content') || ''
+  const imageUrls = [
+    $('meta[property="og:image"]').attr('content'),
+    $(
+      'meta[name="twitter:image"], meta[property="twitter:image"]'
+    )
+      .first()
+      .attr('content'),
+  ].flatMap((value) => {
+    if (!value) return []
+    try {
+      return [new URL(value, baseUrl).toString()]
+    } catch {
+      return []
+    }
+  })
   const bodyMarkdown = extractPageMarkdown(html, baseUrl)
   const links = []
   const seen = new Set()
@@ -48,7 +61,7 @@ function extractPageContent(html, baseUrl) {
   })
   return {
     title,
-    ogImage,
+    imageUrls: [...new Set(imageUrls)],
     bodyMarkdown,
     links: links.slice(0, 60),
   }

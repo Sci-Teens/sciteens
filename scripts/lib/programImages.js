@@ -1,11 +1,16 @@
 'use strict'
 
+const { createHash } = require('node:crypto')
 const sharp = require('sharp')
 const { WEBP_QUALITY } = require('./imageOptimize')
 
 const COVER_MAX_DIMENSION = 1536
 const COVER_MIN_BYTES = 500
-const COVER_MIN_DIMENSION = 96
+const MIN_COVER_WIDTH = 720
+const MIN_COVER_HEIGHT = 320
+const MIN_CONTAIN_WIDTH = 256
+const MIN_CONTAIN_HEIGHT = 96
+const MAX_PHOTO_UPSCALE = 1.5
 const CONTAIN_ABOVE_RATIO = 1.8
 const SVG_RASTER_DENSITY = 384
 const STORAGE_PREFIX = 'opportunities'
@@ -69,31 +74,45 @@ function assertMinBytes(buffer) {
   }
 }
 
-function assertDimensionsLargeEnough(measurement, ext) {
+function assertDimensionsLargeEnough(
+  measurement,
+  ext,
+  imageFit
+) {
   if (isSvg(ext)) return
+  const contain = imageFit === 'contain'
   if (
-    measurement.width < COVER_MIN_DIMENSION ||
-    measurement.height < COVER_MIN_DIMENSION
+    measurement.width <
+      (contain ? MIN_CONTAIN_WIDTH : MIN_COVER_WIDTH) ||
+    measurement.height <
+      (contain ? MIN_CONTAIN_HEIGHT : MIN_COVER_HEIGHT)
   ) {
     throw new Error(
-      `image too small (${measurement.width}x${measurement.height}), would look blurry at card size`
+      `image too small (${measurement.width}x${measurement.height}), would look blurry at display size`
     )
   }
 }
 
-function toCoverWebp(buffer, ext) {
+function toCoverWebp(buffer, ext, upscaleWidth) {
   const pipeline = isSvg(ext)
     ? sharp(buffer, { density: SVG_RASTER_DENSITY })
     : sharp(buffer, { animated: false })
-  return pipeline
-    .resize({
+  if (upscaleWidth) {
+    pipeline
+      .resize({
+        width: upscaleWidth,
+        kernel: sharp.kernel.cubic,
+      })
+      .sharpen({ sigma: 0.6, m1: 0, m2: 1 })
+  } else {
+    pipeline.resize({
       width: COVER_MAX_DIMENSION,
       height: COVER_MAX_DIMENSION,
       fit: 'inside',
       withoutEnlargement: true,
     })
-    .webp({ quality: WEBP_QUALITY })
-    .toBuffer()
+  }
+  return pipeline.webp({ quality: WEBP_QUALITY }).toBuffer()
 }
 
 function coverObjectPath(slug) {
@@ -135,11 +154,31 @@ function shouldRepointCover(decision) {
   return decision !== 'foreign'
 }
 
-async function uploadCoverWebp(bucket, slug, webpBuffer) {
-  const objectPath = coverObjectPath(slug)
+async function uploadCoverWebp(
+  bucket,
+  slug,
+  webpBuffer,
+  { versioned = false, sourceUrl } = {}
+) {
+  const hash = versioned
+    ? createHash('sha256')
+        .update(webpBuffer)
+        .digest('hex')
+        .slice(0, 16)
+    : null
+  const objectPath = hash
+    ? `${STORAGE_PREFIX}/${slug}/cover-${hash}.webp`
+    : coverObjectPath(slug)
   await bucket.file(objectPath).save(webpBuffer, {
     contentType: 'image/webp',
-    metadata: { cacheControl: COVER_CACHE_CONTROL },
+    metadata: {
+      cacheControl: versioned
+        ? 'public, max-age=31536000, immutable'
+        : COVER_CACHE_CONTROL,
+      ...(sourceUrl
+        ? { metadata: { source: sourceUrl } }
+        : {}),
+    },
   })
   return coverDownloadUrl(bucket.name, objectPath)
 }
@@ -147,23 +186,39 @@ async function uploadCoverWebp(bucket, slug, webpBuffer) {
 async function buildCoverFromBuffer(
   buffer,
   ext,
-  { skipDimensionGate = false } = {}
+  {
+    skipDimensionGate = false,
+    fit,
+    allowUpscale = false,
+  } = {}
 ) {
   assertMinBytes(buffer)
   const measurement = await measureImage(buffer, ext)
-  if (!skipDimensionGate) {
-    assertDimensionsLargeEnough(measurement, ext)
+  const imageFit = fit ?? fitForRatio(measurement.ratio)
+  const scale =
+    allowUpscale && imageFit === 'cover' && !isSvg(ext)
+      ? Math.max(
+          MIN_COVER_WIDTH / measurement.width,
+          MIN_COVER_HEIGHT / measurement.height
+        )
+      : 1
+  const upscaleWidth =
+    scale > 1 && scale <= MAX_PHOTO_UPSCALE
+      ? Math.ceil(measurement.width * scale)
+      : undefined
+  if (!skipDimensionGate && !upscaleWidth) {
+    assertDimensionsLargeEnough(measurement, ext, imageFit)
   }
   return {
-    webp: await toCoverWebp(buffer, ext),
-    imageFit: fitForRatio(measurement.ratio),
+    webp: await toCoverWebp(buffer, ext, upscaleWidth),
+    imageFit,
+    upscaled: Boolean(upscaleWidth),
   }
 }
 
 module.exports = {
   COVER_MAX_DIMENSION,
   COVER_MIN_BYTES,
-  COVER_MIN_DIMENSION,
   CONTAIN_ABOVE_RATIO,
   STORAGE_PREFIX,
   WEBP_QUALITY,
@@ -173,7 +228,6 @@ module.exports = {
   fitForRatio,
   measureImage,
   assertMinBytes,
-  assertDimensionsLargeEnough,
   toCoverWebp,
   coverObjectPath,
   coverDownloadUrl,
