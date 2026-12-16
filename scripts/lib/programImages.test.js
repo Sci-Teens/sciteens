@@ -188,16 +188,26 @@ describe('buildCoverFromBuffer', () => {
     expect(built.imageFit).toBe('contain')
   })
 
-  it('upscales an eligible photo with its aspect ratio intact', async () => {
-    const built = await buildCoverFromBuffer(
-      await solidPng(600, 400),
-      'png',
-      { allowUpscale: true }
-    )
+  it('upscales an eligible photo with its aspect ratio and RGB colors intact', async () => {
+    const jpeg = await sharp(await solidPng(480, 320))
+      .jpeg()
+      .toBuffer()
+    const built = await buildCoverFromBuffer(jpeg, 'jpg', {
+      allowUpscale: true,
+    })
     const meta = await sharp(built.webp).metadata()
     expect(built.upscaled).toBe(true)
     expect([meta.width, meta.height]).toEqual([720, 480])
-  })
+
+    const center = await sharp(built.webp)
+      .extract({ left: 360, top: 240, width: 1, height: 1 })
+      .raw()
+      .toBuffer()
+    expect(center[0]).toBeLessThan(35)
+    expect(center[1]).toBeGreaterThan(105)
+    expect(center[2]).toBeGreaterThan(70)
+    expect(center[2]).toBeLessThan(105)
+  }, 20000)
 
   it('keeps the dimension floor when upscaling would stretch a tiny image', async () => {
     await expect(

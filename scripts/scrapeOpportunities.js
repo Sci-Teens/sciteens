@@ -19,7 +19,7 @@ const {
   FunctionCallingConfigMode,
 } = require('@google/genai')
 const {
-  buildCoverFromBuffer,
+  planCoverFromBuffer,
   defaultBucketName,
   extForContentType,
   uploadCoverWebp,
@@ -414,7 +414,7 @@ function geocodeLocation(locationText) {
 
 async function prepareCoverImage(url, fit) {
   const { buffer, ext } = await downloadImageBuffer(url)
-  const cover = await buildCoverFromBuffer(buffer, ext, {
+  const cover = await planCoverFromBuffer(buffer, ext, {
     fit,
     allowUpscale: !fit && ext === 'jpg',
   })
@@ -424,12 +424,12 @@ async function prepareCoverImage(url, fit) {
 async function uploadCoverImage(
   bucket,
   slug,
-  { webp, imageFit, sourceUrl }
+  { renderWebp, imageFit, sourceUrl }
 ) {
   const imageUrl = await uploadCoverWebp(
     bucket,
     slug,
-    webp,
+    await renderWebp(),
     {
       versioned: true,
       sourceUrl,
@@ -459,13 +459,13 @@ async function fetchAndUploadImage(
   const page = await fetchPage(browser, sourceUrl).catch(
     () => null
   )
-  let fallback
+  const fallbacks = []
   for (const url of page?.imageUrls ?? []) {
     if (url === curatedLogoUrl) continue
     try {
       const cover = await prepareCoverImage(url)
       if (cover.upscaled) {
-        fallback ??= cover
+        fallbacks.push(cover)
         continue
       }
       return await uploadCoverImage(bucket, slug, cover)
@@ -473,11 +473,16 @@ async function fetchAndUploadImage(
       continue
     }
   }
-  return fallback
-    ? uploadCoverImage(bucket, slug, fallback).catch(
-        () => null
+  for (const cover of fallbacks) {
+    try {
+      return await uploadCoverImage(bucket, slug, cover)
+    } catch (error) {
+      console.log(
+        `  [WARN] ${slug}: enhanced cover failed: ${error.message}`
       )
-    : null
+    }
+  }
+  return null
 }
 
 function extractionToolConfig(atFetchLimit) {

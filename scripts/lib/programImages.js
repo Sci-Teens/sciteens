@@ -2,6 +2,9 @@
 
 const { createHash } = require('node:crypto')
 const sharp = require('sharp')
+const {
+  superResolveCover,
+} = require('./coverSuperResolution')
 const { WEBP_QUALITY } = require('./imageOptimize')
 
 const COVER_MAX_DIMENSION = 1536
@@ -58,11 +61,14 @@ async function measureImage(buffer, ext) {
     const ratio = svgAspectRatio(buffer.toString('utf8'))
     return { width: null, height: null, ratio }
   }
-  const { width, height } = await sharp(buffer).metadata()
+  const { width, height, hasAlpha } = await sharp(
+    buffer
+  ).metadata()
   return {
     width: width || 0,
     height: height || 0,
     ratio: (width || 1) / (height || 1),
+    hasAlpha,
   }
 }
 
@@ -93,26 +99,19 @@ function assertDimensionsLargeEnough(
   }
 }
 
-function toCoverWebp(buffer, ext, upscaleWidth) {
+function toCoverWebp(buffer, ext) {
   const pipeline = isSvg(ext)
     ? sharp(buffer, { density: SVG_RASTER_DENSITY })
     : sharp(buffer, { animated: false })
-  if (upscaleWidth) {
-    pipeline
-      .resize({
-        width: upscaleWidth,
-        kernel: sharp.kernel.cubic,
-      })
-      .sharpen({ sigma: 0.6, m1: 0, m2: 1 })
-  } else {
-    pipeline.resize({
+  return pipeline
+    .resize({
       width: COVER_MAX_DIMENSION,
       height: COVER_MAX_DIMENSION,
       fit: 'inside',
       withoutEnlargement: true,
     })
-  }
-  return pipeline.webp({ quality: WEBP_QUALITY }).toBuffer()
+    .webp({ quality: WEBP_QUALITY })
+    .toBuffer()
 }
 
 function coverObjectPath(slug) {
@@ -183,7 +182,7 @@ async function uploadCoverWebp(
   return coverDownloadUrl(bucket.name, objectPath)
 }
 
-async function buildCoverFromBuffer(
+async function planCoverFromBuffer(
   buffer,
   ext,
   {
@@ -194,9 +193,14 @@ async function buildCoverFromBuffer(
 ) {
   assertMinBytes(buffer)
   const measurement = await measureImage(buffer, ext)
-  const imageFit = fit ?? fitForRatio(measurement.ratio)
+  const naturalFit = fitForRatio(measurement.ratio)
+  const imageFit = fit ?? naturalFit
   const scale =
-    allowUpscale && imageFit === 'cover' && !isSvg(ext)
+    allowUpscale &&
+    imageFit === 'cover' &&
+    naturalFit === 'cover' &&
+    !isSvg(ext) &&
+    !measurement.hasAlpha
       ? Math.max(
           MIN_COVER_WIDTH / measurement.width,
           MIN_COVER_HEIGHT / measurement.height
@@ -210,10 +214,26 @@ async function buildCoverFromBuffer(
     assertDimensionsLargeEnough(measurement, ext, imageFit)
   }
   return {
-    webp: await toCoverWebp(buffer, ext, upscaleWidth),
     imageFit,
     upscaled: Boolean(upscaleWidth),
+    renderWebp: async () => {
+      if (!upscaleWidth) return toCoverWebp(buffer, ext)
+      const enhanced = await superResolveCover(buffer)
+      return enhanced
+        .resize({
+          width: upscaleWidth,
+          withoutEnlargement: true,
+        })
+        .webp({ quality: WEBP_QUALITY })
+        .toBuffer()
+    },
   }
+}
+
+async function buildCoverFromBuffer(buffer, ext, options) {
+  const { renderWebp, ...cover } =
+    await planCoverFromBuffer(buffer, ext, options)
+  return { ...cover, webp: await renderWebp() }
 }
 
 module.exports = {
@@ -233,6 +253,7 @@ module.exports = {
   coverDownloadUrl,
   defaultBucketName,
   uploadCoverWebp,
+  planCoverFromBuffer,
   buildCoverFromBuffer,
   coverRepointDecision,
   shouldRepointCover,
