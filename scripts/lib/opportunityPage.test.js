@@ -135,6 +135,26 @@ afterAll(async () => {
 })
 
 describe('secure opportunity browser fetch', () => {
+  it('returns social image URLs in priority order', async () => {
+    const url = 'https://public.example/program'
+    const { fetchPage } = fixturePage({
+      [url]: {
+        body: `<!doctype html>
+          <meta property="og:image" content="/cover.jpg">
+          <meta name="twitter:image" content="https://images.example/cover.webp">
+          <h1>Program</h1>`,
+      },
+    })
+
+    const result = await fetchPage(browser, url)
+
+    expect(result.ok).toBe(true)
+    expect(result.imageUrls).toEqual([
+      'https://public.example/cover.jpg',
+      'https://images.example/cover.webp',
+    ])
+  })
+
   it('recovers from a website 429 and honors Retry-After', async () => {
     let attempts = 0
     let clock = 0

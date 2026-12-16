@@ -261,11 +261,6 @@ const {
   readResponseBuffer,
 } = require('./lib/publicUrl')
 
-function faviconFallbackUrl(pageUrl) {
-  const domain = new URL(pageUrl).hostname
-  return `https://www.google.com/s2/favicons?domain=${domain}&sz=256`
-}
-
 async function downloadImageBuffer(imageUrl) {
   const controller = new AbortController()
   const timer = setTimeout(
@@ -417,41 +412,29 @@ function geocodeLocation(locationText) {
   return request
 }
 
-async function ogImageUrl(browser, sourceUrl) {
-  try {
-    const page = await fetchPage(browser, sourceUrl)
-    if (page.ok && page.ogImage) {
-      return new URL(page.ogImage, page.finalUrl).toString()
-    }
-  } catch {
-    return null
-  }
-  return null
-}
-
-async function imageCandidateUrls(
-  browser,
-  sourceUrl,
-  curatedLogoUrl
-) {
-  const ogImage = await ogImageUrl(browser, sourceUrl)
-  const favicon = faviconFallbackUrl(sourceUrl)
-  return [curatedLogoUrl, ogImage, favicon].filter(Boolean)
+async function prepareCoverImage(url, fit) {
+  const { buffer, ext } = await downloadImageBuffer(url)
+  const cover = await buildCoverFromBuffer(buffer, ext, {
+    fit,
+    allowUpscale: !fit && ext === 'jpg',
+  })
+  return { ...cover, sourceUrl: url }
 }
 
 async function uploadCoverImage(
   bucket,
   slug,
-  candidateUrl
+  { webp, imageFit, sourceUrl }
 ) {
-  const { buffer, ext } = await downloadImageBuffer(
-    candidateUrl
+  const imageUrl = await uploadCoverWebp(
+    bucket,
+    slug,
+    webp,
+    {
+      versioned: true,
+      sourceUrl,
+    }
   )
-  const { webp, imageFit } = await buildCoverFromBuffer(
-    buffer,
-    ext
-  )
-  const imageUrl = await uploadCoverWebp(bucket, slug, webp)
   return { imageUrl, imageFit }
 }
 
@@ -462,23 +445,39 @@ async function fetchAndUploadImage(
   sourceUrl,
   curatedLogoUrl
 ) {
-  const candidates = await imageCandidateUrls(
-    browser,
-    sourceUrl,
-    curatedLogoUrl
-  )
-  for (const candidateUrl of candidates) {
+  if (curatedLogoUrl) {
     try {
-      return await uploadCoverImage(
-        bucket,
-        slug,
-        candidateUrl
+      const cover = await prepareCoverImage(
+        curatedLogoUrl,
+        'contain'
       )
+      return await uploadCoverImage(bucket, slug, cover)
+    } catch {
+      // A stale curated logo can fall back to the current page image.
+    }
+  }
+  const page = await fetchPage(browser, sourceUrl).catch(
+    () => null
+  )
+  let fallback
+  for (const url of page?.imageUrls ?? []) {
+    if (url === curatedLogoUrl) continue
+    try {
+      const cover = await prepareCoverImage(url)
+      if (cover.upscaled) {
+        fallback ??= cover
+        continue
+      }
+      return await uploadCoverImage(bucket, slug, cover)
     } catch {
       continue
     }
   }
-  return null
+  return fallback
+    ? uploadCoverImage(bucket, slug, fallback).catch(
+        () => null
+      )
+    : null
 }
 
 function extractionToolConfig(atFetchLimit) {

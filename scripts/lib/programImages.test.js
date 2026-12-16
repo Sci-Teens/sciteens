@@ -173,6 +173,44 @@ describe('buildCoverFromBuffer', () => {
     ).rejects.toThrow(/would look blurry/)
   })
 
+  it('rejects a favicon-sized photo cover', async () => {
+    await expect(
+      buildCoverFromBuffer(await solidPng(256, 256), 'png')
+    ).rejects.toThrow(/256x256/)
+  })
+
+  it('fits a logo within the cover without cropping it', async () => {
+    const built = await buildCoverFromBuffer(
+      await solidPng(320, 320),
+      'png',
+      { fit: 'contain' }
+    )
+    expect(built.imageFit).toBe('contain')
+  })
+
+  it('upscales an eligible photo with its aspect ratio intact', async () => {
+    const built = await buildCoverFromBuffer(
+      await solidPng(600, 400),
+      'png',
+      { allowUpscale: true }
+    )
+    const meta = await sharp(built.webp).metadata()
+    expect(built.upscaled).toBe(true)
+    expect([meta.width, meta.height]).toEqual([720, 480])
+  })
+
+  it('keeps the dimension floor when upscaling would stretch a tiny image', async () => {
+    await expect(
+      buildCoverFromBuffer(
+        await solidPng(256, 256),
+        'png',
+        {
+          allowUpscale: true,
+        }
+      )
+    ).rejects.toThrow(/256x256/)
+  })
+
   it('accepts a small image when the gate is skipped', async () => {
     const built = await buildCoverFromBuffer(
       await noisyPng(40, 40),
@@ -229,6 +267,31 @@ describe('uploadCoverWebp', () => {
     expect(url).toContain(
       'opportunities%2Frsi%2Fcover.webp'
     )
+  })
+
+  it('gives changed image bytes their own immutable cache URL', async () => {
+    const bucket = {
+      name: 'directed-relic-266701.appspot.com',
+      file: () => ({ save: async () => {} }),
+    }
+    const first = await uploadCoverWebp(
+      bucket,
+      'rsi',
+      Buffer.from('first'),
+      {
+        versioned: true,
+      }
+    )
+    const second = await uploadCoverWebp(
+      bucket,
+      'rsi',
+      Buffer.from('second'),
+      {
+        versioned: true,
+      }
+    )
+    expect(first).not.toBe(second)
+    expect(first).toMatch(/cover-[a-f0-9]{16}\.webp/)
   })
 })
 
